@@ -47,7 +47,39 @@ func (s *Service) ReleaseHistory(ctx context.Context, environment, service strin
 	if err != nil {
 		return nil, errors.Wrap(err, "locate release artifacts")
 	}
+	repo, err = s.fetchMissingReleaseArtifacts(ctx, repo, matches)
+	if err != nil {
+		return nil, err
+	}
 	return readReleaseArtifacts(ctx, repo, matches)
+}
+
+func (s *Service) fetchMissingReleaseArtifacts(ctx context.Context, repo *git.Repository, matches []releaseMatch) (*git.Repository, error) {
+	var missing []string
+	checked := make(map[plumbing.Hash]bool)
+	for _, match := range matches {
+		if checked[match.blob] {
+			continue
+		}
+		checked[match.blob] = true
+		switch err := repo.Storer.HasEncodedObject(match.blob); {
+		case err == nil:
+		case errors.Is(err, plumbing.ErrObjectNotFound):
+			missing = append(missing, match.blob.String())
+		default:
+			return nil, errors.Wrap(err, "check for release artifact blob")
+		}
+	}
+	if len(missing) == 0 {
+		return repo, nil
+	}
+	if err := s.fetchConfigBlobs(ctx, missing); err != nil {
+		return nil, err
+	}
+
+	// Reopen to see the new pack indexes.
+	repo, err := git.PlainOpen(s.MasterPath())
+	return repo, errors.Wrap(err, "reopen config history")
 }
 
 func readReleaseArtifacts(ctx context.Context, repo *git.Repository, matches []releaseMatch) ([]HistoricalRelease, error) {

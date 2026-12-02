@@ -275,7 +275,8 @@ e2e-setup-git:
 	mkdir -p e2e-test/source-git-repo/local/releases/default
 	echo "Hello World" > e2e-test/source-git-repo/README.md
 	cd e2e-test/source-git-repo;\
-	git init;\
+	git init -b master;\
+	git config uploadpack.allowFilter true;\
 	git add .;\
 	git commit -m "Add readme"
 
