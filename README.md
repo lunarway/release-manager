@@ -355,6 +355,10 @@ If the artifact provider is GitHub and a GitHub API token is provided (`--github
 
 ![](docs/github_tag.png)
 
+### Configuration repository history
+
+The server keeps a blobless clone of `master`: it retains all commits and trees but checks out only the current files. The origin must support Git object filtering over protocol v2. Describe and rollback fetch missing historical artifact files on demand, without checking out older revisions. The mirror keeps downloaded files, so its size can grow while the server runs. If `/tmp` is memory-backed, the mirror and temporary release clones count toward memory usage.
+
 ### Tracing support
 
 The server collects [Jaeger](https://www.jaegertracing.io/) spans. This is enabled by default and reported as service `release-manager`.
