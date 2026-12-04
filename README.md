@@ -162,6 +162,21 @@ server start --policy-branch-restrictions 'production=^master$,dev=^development$
 They will be visible with `hamctl policy list` but cannot by removed with `hamctl`.
 It is also not possible to overwrite them with custom policies, e.g. changing branch of a globally restricted environment.
 
+# Environment rollout notifications
+
+A release being **processed** means its deployment configuration was updated in Git. To also get a Slack notification when all of its workloads are ready in an environment, declare the complete workload list on **one Deployment** in that environment's generated release manifests:
+
+```yaml
+metadata:
+  annotations:
+    lunarway.com/environment-rollout: >-
+      {"service":"payments","workloads":["Deployment/payments-api","StatefulSet/payments-worker"]}
+```
+
+The list must include the declaring Deployment. All listed workloads must be in the same namespace and cluster and have the usual `lunarway.com/controlled-by-release-manager: "true"` and matching `lunarway.com/artifact-id` annotations. The declaring Deployment also supplies the existing author and squad metadata. Deployments, StatefulSets and DaemonSets are supported; Jobs and cross-cluster rollouts are not. Do not opt in unless the list includes all workloads required for that release to be considered out in the environment.
+
+Release Daemon waits for every listed workload to be ready with the same artifact ID, then Release Manager sends a summary to the artifact author and, when configured, the squad release channel. The existing processed and per-workload notifications are unchanged. The daemon records the last notified artifact on the declaring Deployment so subsequent reconciles and restarts usually do not repeat it. Delivery is best effort (as with per-workload Slack notifications). Deploy the server support before enabling the daemon and adding the annotation.
+
 # Releases and policies
 
 Release files are structured as shown below.

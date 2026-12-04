@@ -2,6 +2,10 @@ package slack_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	httpinternal "github.com/lunarway/release-manager/internal/http"
@@ -11,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -155,6 +160,46 @@ func TestNotifyK8SDeployEvent_postsSquadReleaseChannelBestEffort(t *testing.T) {
 		assert.EqualError(t, err, "users_not_found")
 		slackClient.AssertExpectations(t)
 	})
+}
+
+func TestNotifyEnvironmentRolloutPostsSummary(t *testing.T) {
+	initTestLogger()
+	messages := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/users.lookupByEmail":
+			_, _ = io.WriteString(w, `{"ok":true,"user":{"id":"author-id"}}`)
+		case "/chat.postMessage":
+			if err := req.ParseForm(); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var attachments []slack.Attachment
+			if err := json.Unmarshal([]byte(req.Form.Get("attachments")), &attachments); err != nil || len(attachments) != 1 {
+				t.Errorf("expected one Slack attachment: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			messages <- req.Form.Get("channel") + ": " + attachments[0].Text
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		default:
+			t.Errorf("unexpected Slack API call %s", req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := intslack.NewClient(slack.New("test-token", slack.OptionAPIURL(server.URL+"/")), nil, "corp.com")
+	require.NoError(t, err)
+	require.NoError(t, client.NotifyK8SDeployEvent(t.Context(), intslack.NotifyK8sDeployOptions{
+		AuthorEmail: "author@corp.com", Environment: "prod", Name: "payments", Squad: "alpha",
+		ArtifactID: "artifact-2", RolloutWorkloads: []string{"Deployment/api", "StatefulSet/worker"},
+	}))
+	require.Len(t, messages, 2)
+	const summary = ": *payments* is fully rolled out to *prod*.\nAll 2 expected workloads are ready.\nArtifact: *artifact-2*"
+	require.Equal(t, "author-id"+summary, <-messages)
+	require.Equal(t, "#squad-alpha-releases-prod"+summary, <-messages)
 }
 
 func TestNotifyK8SPodErrorEvent_postsSquadReleaseChannelBestEffort(t *testing.T) {

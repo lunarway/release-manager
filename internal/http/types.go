@@ -78,6 +78,8 @@ type ReleaseEvent struct {
 	AuthorEmail   string `json:"authorEmail,omitempty"`
 	Squad         string `json:"squad,omitempty"`
 	Environment   string `json:"environment,omitempty"`
+	// RolloutWorkloads is set for an environment summary, not a single workload event.
+	RolloutWorkloads []string `json:"rolloutWorkloads,omitempty"`
 }
 type ContainerError struct {
 	Name         string `json:"name,omitempty"`

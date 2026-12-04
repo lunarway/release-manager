@@ -281,14 +281,15 @@ func (c *Client) notifyAuthorEventProcessed(ctx context.Context, options Release
 }
 
 type NotifyK8sDeployOptions struct {
-	AuthorEmail   string
-	Environment   string
-	Name          string
-	AvailablePods int32
-	DesiredPods   int32
-	ResourceType  string
-	ArtifactID    string
-	Squad         string
+	AuthorEmail      string
+	Environment      string
+	Name             string
+	AvailablePods    int32
+	DesiredPods      int32
+	ResourceType     string
+	ArtifactID       string
+	Squad            string
+	RolloutWorkloads []string
 }
 
 func (c *Client) NotifyK8SDeployEvent(ctx context.Context, event NotifyK8sDeployOptions) error {
@@ -296,10 +297,16 @@ func (c *Client) NotifyK8SDeployEvent(ctx context.Context, event NotifyK8sDeploy
 		return nil
 	}
 	asUser := slack.MsgOptionAsUser(true)
+	title := fmt.Sprintf(":kubernetes: k8s (%s) :white_check_mark:", event.Environment)
+	message := fmt.Sprintf("%s deployed\n%d/%d pods are running (%s)\nArtifact: *%s*", event.Name, event.AvailablePods, event.DesiredPods, event.ResourceType, event.ArtifactID)
+	if len(event.RolloutWorkloads) > 0 {
+		title = ":rocket: Release Manager :white_check_mark:"
+		message = fmt.Sprintf("*%s* is fully rolled out to *%s*.\nAll %d expected workloads are ready.\nArtifact: *%s*", event.Name, event.Environment, len(event.RolloutWorkloads), event.ArtifactID)
+	}
 	attachments := slack.MsgOptionAttachments(slack.Attachment{
-		Title:      fmt.Sprintf(":kubernetes: k8s (%s) :white_check_mark:", event.Environment),
+		Title:      title,
 		Color:      MsgColorGreen,
-		Text:       fmt.Sprintf("%s deployed\n%d/%d pods are running (%s)\nArtifact: *%s*", event.Name, event.AvailablePods, event.DesiredPods, event.ResourceType, event.ArtifactID),
+		Text:       message,
 		MarkdownIn: []string{"text", "fields"},
 	})
 	var err error

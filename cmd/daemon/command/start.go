@@ -1,6 +1,7 @@
 package command
 
 import (
+	"context"
 	"os"
 	"os/signal"
 	"syscall"
@@ -61,6 +62,10 @@ func StartDaemon() *cobra.Command {
 			kubernetes.RegisterJobInformer(kubectl.InformerFactory, exporter, handlerFactory, kubectl.Clientset)
 			kubernetes.RegisterPodInformer(kubectl.InformerFactory, exporter, handlerFactory, kubectl.Clientset, moduloCrashReportNotif)
 			kubernetes.RegisterStatefulSetInformer(kubectl.InformerFactory, exporter, handlerFactory, kubectl.Clientset)
+			rollouts, err := kubernetes.NewEnvironmentRollouts(kubectl.InformerFactory, kubectl.Clientset, exporter)
+			if err != nil {
+				return errors.WithMessage(err, "register environment rollout index")
+			}
 			server := flux_notification_controller.NewHttpServer()
 			go func() {
 				err := server.ListenAndServe()
@@ -76,6 +81,10 @@ func StartDaemon() *cobra.Command {
 			if err != nil {
 				return errors.WithMessage(err, "could not start client")
 			}
+
+			rolloutCtx, cancelRollouts := context.WithCancel(c.Context())
+			defer cancelRollouts()
+			go rollouts.Run(rolloutCtx)
 
 			sigs := make(chan os.Signal, 1)
 			signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)

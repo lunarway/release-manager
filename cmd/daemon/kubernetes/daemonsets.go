@@ -114,6 +114,7 @@ func isDaemonSetMarkedForTermination(ds *appsv1.DaemonSet) bool {
 
 // Annotates the DaemonSet with the observed-artifact-id. This is used to differentiate new releases from pod deletion events.
 func annotateDaemonSet(ctx context.Context, c *kubernetes.Clientset, ds *appsv1.DaemonSet) error {
+	ds = ds.DeepCopy()
 	observe(ds.Annotations)
 	_, err := c.AppsV1().DaemonSets(ds.Namespace).Update(ctx, ds, metav1.UpdateOptions{})
 	if err != nil {

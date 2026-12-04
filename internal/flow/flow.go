@@ -90,15 +90,16 @@ type NotifyReleaseOptions struct {
 }
 
 type NotifyReleaseSucceededOptions struct {
-	Name          string
-	Namespace     string
-	ResourceType  string
-	AvailablePods int32
-	DesiredPods   int32
-	ArtifactID    string
-	AuthorEmail   string
-	Squad         string
-	Environment   string
+	Name             string
+	Namespace        string
+	ResourceType     string
+	AvailablePods    int32
+	DesiredPods      int32
+	ArtifactID       string
+	AuthorEmail      string
+	Squad            string
+	Environment      string
+	RolloutWorkloads []string
 }
 
 type NotifyReleaseFailedOptions struct {

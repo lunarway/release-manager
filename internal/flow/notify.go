@@ -13,15 +13,16 @@ func (s *Service) NotifyK8SDeployEvent(ctx context.Context, event *http.ReleaseE
 	defer span.End()
 	if s.NotifyReleaseSucceededHook != nil {
 		go s.NotifyReleaseSucceededHook(noCancel{ctx: ctx}, NotifyReleaseSucceededOptions{
-			Name:          event.Name,
-			Namespace:     event.Namespace,
-			ResourceType:  event.ResourceType,
-			AvailablePods: event.AvailablePods,
-			DesiredPods:   event.DesiredPods,
-			ArtifactID:    event.ArtifactID,
-			AuthorEmail:   event.AuthorEmail,
-			Squad:         event.Squad,
-			Environment:   event.Environment,
+			Name:             event.Name,
+			Namespace:        event.Namespace,
+			ResourceType:     event.ResourceType,
+			AvailablePods:    event.AvailablePods,
+			DesiredPods:      event.DesiredPods,
+			ArtifactID:       event.ArtifactID,
+			AuthorEmail:      event.AuthorEmail,
+			Squad:            event.Squad,
+			Environment:      event.Environment,
+			RolloutWorkloads: event.RolloutWorkloads,
 		})
 	}
 

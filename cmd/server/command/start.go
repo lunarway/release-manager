@@ -337,14 +337,15 @@ func NewStart(startOptions *startOptions) *cobra.Command {
 				"slack": func(ctx context.Context, opts flow.NotifyReleaseSucceededOptions) {
 					logger := log.WithContext(ctx)
 					err := slackClient.NotifyK8SDeployEvent(ctx, intslack.NotifyK8sDeployOptions{
-						AuthorEmail:   opts.AuthorEmail,
-						Environment:   opts.Environment,
-						Name:          opts.Name,
-						AvailablePods: opts.AvailablePods,
-						DesiredPods:   opts.DesiredPods,
-						ResourceType:  opts.ResourceType,
-						ArtifactID:    opts.ArtifactID,
-						Squad:         opts.Squad,
+						AuthorEmail:      opts.AuthorEmail,
+						Environment:      opts.Environment,
+						Name:             opts.Name,
+						AvailablePods:    opts.AvailablePods,
+						DesiredPods:      opts.DesiredPods,
+						ResourceType:     opts.ResourceType,
+						ArtifactID:       opts.ArtifactID,
+						Squad:            opts.Squad,
+						RolloutWorkloads: opts.RolloutWorkloads,
 					})
 					if err != nil {
 						logger.Errorf("post k8s deploy slack message failed: %v", err)
@@ -352,6 +353,10 @@ func NewStart(startOptions *startOptions) *cobra.Command {
 				},
 				"event": func(ctx context.Context, opts flow.NotifyReleaseSucceededOptions) {
 					logger := log.WithContext(ctx)
+					// Keep the existing broker contract: ReleaseSucceeded describes one workload.
+					if len(opts.RolloutWorkloads) > 0 {
+						return
+					}
 					err = brokerImpl.Publish(ctx, &events.ReleaseSucceeded{
 						Name:          opts.Name,
 						Namespace:     opts.Namespace,
