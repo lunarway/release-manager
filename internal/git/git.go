@@ -14,12 +14,10 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/lunarway/release-manager/internal/commitinfo"
 	"github.com/lunarway/release-manager/internal/log"
 	"github.com/lunarway/release-manager/internal/tracing"
 	"github.com/pkg/errors"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 var (
@@ -46,8 +44,8 @@ type Service struct {
 	masterMutex sync.RWMutex
 	// fetchMutex serializes SyncMaster calls against each other so concurrent
 	// fetches cannot interleave their FETCH_HEAD writes. It is distinct from
-	// masterMutex on purpose: fetch only mutates remote-tracking refs and
-	// FETCH_HEAD, never the working tree, so it need not block shallow clones.
+	// masterMutex on purpose: fetching objects and updating FETCH_HEAD does
+	// not change the working tree, so it need not block shallow clones.
 	fetchMutex sync.Mutex
 
 	// pushMu serializes git push origin calls to prevent branch-behind-origin
@@ -68,13 +66,10 @@ func (s *Service) InitMasterRepo(ctx context.Context) (func(context.Context), er
 		close(ctx)
 		return nil, errors.WithMessage(err, "get temporary directory")
 	}
-	if _, err := s.clone(ctx, path); err != nil {
+	if err := s.cloneMaster(ctx, path); err != nil {
 		close(ctx)
-		return nil, errors.WithMessagef(err, "clone into '%s'", path)
+		return nil, errors.WithMessage(err, "clone config repository")
 	}
-	s.masterMutex.Lock()
-	defer s.masterMutex.Unlock()
-	s.masterPath = path
 
 	// updateInstead lets advanceMirror fast-forward the checked-out master
 	// and its working tree together after a successful origin push.
@@ -84,35 +79,9 @@ func (s *Service) InitMasterRepo(ctx context.Context) (func(context.Context), er
 		return nil, errors.WithMessage(err, "configure mirror receive.denyCurrentBranch")
 	}
 
+	s.masterPath = path
 	log.WithContext(ctx).Infof("Master repo cloned into '%s'", path)
 	return close, nil
-}
-
-func (s *Service) clone(ctx context.Context, destination string) (*git.Repository, error) {
-	span, ctx := s.Tracer.FromCtx(ctx, "git.clone")
-	defer span.End()
-	authSSH, err := ssh.NewPublicKeysFromFile("git", s.SSHPrivateKeyPath, "")
-	if err != nil {
-		return nil, errors.WithMessage(err, "public keys from file")
-	}
-	span, _ = s.Tracer.FromCtx(ctx, "remove destination")
-	span.SetAttributes(attribute.String("path", destination))
-	err = os.RemoveAll(destination)
-	span.End()
-	if err != nil {
-		return nil, errors.WithMessage(err, "remove existing destination")
-	}
-
-	span, _ = s.Tracer.FromCtx(ctx, "plain clone")
-	r, err := git.PlainCloneContext(ctx, destination, false, &git.CloneOptions{
-		URL:  s.ConfigRepoURL,
-		Auth: authSSH,
-	})
-	span.End()
-	if err != nil {
-		return nil, errors.WithMessage(err, "clone repo")
-	}
-	return r, nil
 }
 
 // SyncMaster pulls latest changes from master repo.
@@ -131,7 +100,7 @@ func (s *Service) SyncMaster(ctx context.Context) error {
 	span.End()
 
 	span, _ = s.Tracer.FromCtx(ctx, "fetch")
-	err := execCommand(ctx, s.MasterPath(), "git", "fetch", "origin", "master")
+	err := s.runConfigGit(ctx, s.MasterPath(), "fetch", "--no-tags", "origin", "master")
 	span.End()
 	if err != nil {
 		return errors.WithMessage(err, "fetch changes")
@@ -147,7 +116,7 @@ func (s *Service) SyncMaster(ctx context.Context) error {
 	span.End()
 
 	span, _ = s.Tracer.FromCtx(ctx, "merge")
-	err = execCommand(ctx, s.MasterPath(), "git", "merge", "--ff-only", "FETCH_HEAD")
+	err = s.runConfigGit(ctx, s.MasterPath(), "merge", "--ff-only", "FETCH_HEAD")
 	span.End()
 	if err != nil {
 		return errors.WithMessage(err, "merge latest")
@@ -168,8 +137,9 @@ func (s *Service) ShallowClone(ctx context.Context, destination string) error {
 	}
 	defer unlock()
 
+	// A local hard-link clone ignores --depth and would inherit missing blobs.
 	span, _ = s.Tracer.FromCtx(ctx, "shallow clone")
-	err = execCommand(ctx, filepath.Dir(destination), "git", "clone", "--depth", "1", "--local", s.masterPath, destination)
+	err = execCommand(ctx, filepath.Dir(destination), "git", "clone", "--depth", "1", "--no-local", "--no-tags", s.masterPath, destination)
 	span.End()
 	if err != nil {
 		return errors.WithMessagef(err, "shallow clone master from '%s'", s.masterPath)
@@ -383,10 +353,9 @@ func (s *Service) Commit(ctx context.Context, rootPath, changesPath, msg string)
 // from rootPath via a local (no-network) push; updateInstead, set in
 // InitMasterRepo, moves the mirror's ref and working tree atomically.
 //
-// It takes the write lock to exclude concurrent SyncMaster and the RLock-holding
-// readers (ShallowClone). A failure is non-fatal: the release has
-// already shipped, and the existing rebase-on-conflict path recovers any
-// residual staleness, so the error is logged rather than returned.
+// The write lock excludes concurrent merges and shallow clones. Failure is
+// non-fatal: the release has already shipped, and rebase-on-conflict can
+// recover from a stale mirror.
 func (s *Service) advanceMirror(ctx context.Context, rootPath string) {
 	span, ctx := s.Tracer.FromCtx(ctx, "git.advanceMirror")
 	defer span.End()
@@ -400,16 +369,9 @@ func (s *Service) advanceMirror(ctx context.Context, rootPath string) {
 	}
 }
 
-// rebaseOntoMaster refreshes the local master mirror, then fetches from it and
-// rebases the working tree at rootPath onto the updated master. Called after a
-// push rejection to recover in place without re-cloning.
-//
-// The fetch targets the local mirror rather than the remote origin on purpose:
-// the working tree is a depth-1 shallow clone, so a fetch from the remote
-// origin would also be shallow and leave the branch without a merge base,
-// failing the rebase. The mirror shares full history with the working tree, so
-// the merge base is available locally and the fetch costs no network round
-// trip.
+// rebaseOntoMaster refreshes the mirror and rebases the worker onto origin
+// after a push rejection. Keep the mirror current for the next outer retry
+// as well as for new workers.
 func (s *Service) rebaseOntoMaster(ctx context.Context, rootPath string) error {
 	span, ctx := s.Tracer.FromCtx(ctx, "git.rebaseOntoMaster")
 	defer span.End()
@@ -418,17 +380,15 @@ func (s *Service) rebaseOntoMaster(ctx context.Context, rootPath string) error {
 		return errors.WithMessage(err, "sync master mirror")
 	}
 
-	// Hold the read lock across the fetch so a concurrent SyncMaster cannot
-	// mutate the mirror mid-fetch, matching the locking convention used by
-	// ShallowClone. The subsequent rebase only touches rootPath
-	// and FETCH_HEAD, so it runs without the lock.
-	s.masterMutex.RLock()
+	// A blobless mirror cannot serve a complete pack for a non-shallow
+	// fetch: an intermediate upstream commit can refer to an absent blob.
+	// Fetch from the real origin into the temporary worker instead. Do not
+	// request a new shallow depth, so the worker keeps its merge base.
 	fetchSpan, fetchCtx := s.Tracer.FromCtx(ctx, "fetch master for rebase")
-	err := execCommand(fetchCtx, rootPath, "git", "fetch", s.masterPath, "master")
+	err := s.runConfigGit(fetchCtx, rootPath, "fetch", "--no-tags", "origin", "master")
 	fetchSpan.End()
-	s.masterMutex.RUnlock()
 	if err != nil {
-		return errors.WithMessage(err, "fetch master mirror")
+		return errors.WithMessage(err, "fetch origin master for rebase")
 	}
 
 	rebaseSpan, rebaseCtx := s.Tracer.FromCtx(ctx, "rebase onto master")
@@ -592,8 +552,7 @@ func (s *Service) gitPush(ctx context.Context, rootPath string) error {
 	args := []string{"push", "origin", "master", "--porcelain"}
 	logger := log.WithContext(ctx).WithFields("root", rootPath)
 	logger.Infof("git/execCommand: running: %s %s", cmdName, strings.Join(args, " "))
-	cmd := exec.CommandContext(ctx, cmdName, args...)
-	cmd.Dir = rootPath
+	cmd := s.configGitCommand(ctx, rootPath, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return errors.WithMessage(err, "get stdout pipe for command")

@@ -142,7 +142,7 @@ func TestCommitAdvancesMirrorAfterPush(t *testing.T) {
 	require.NoError(t, err)
 
 	// The mirror must carry the release commit in both its ref and working tree,
-	// so a later ShallowClone/copyMaster sees it without another origin fetch.
+	// so a later ShallowClone sees it without another origin fetch.
 	assert.FileExists(t, filepath.Join(mirrorDir, "c.txt"),
 		"push must fast-forward the local master mirror")
 	assert.Equal(t, revParse(t, workDir, "HEAD"), revParse(t, mirrorDir, "master"),
@@ -173,42 +173,42 @@ func TestShallowCloneRecoveryUsesConfiguredIdentity(t *testing.T) {
 
 	originDir := filepath.Join(root, "origin")
 	seedDir := filepath.Join(root, "seed")
-	mirrorDir := filepath.Join(root, "mirror")
 	workDir := filepath.Join(root, "work")
 
 	runGit(t, root, "init", "--bare", "-b", "master", originDir)
+	runGit(t, originDir, "config", "uploadpack.allowFilter", "true")
 	runGit(t, root, "clone", originDir, seedDir)
 	configureIdentity(t, seedDir)
-	writeFile(t, seedDir, "a.txt", "a")
-	runGit(t, seedDir, "add", ".")
-	runGit(t, seedDir, "commit", "-m", "add a")
+	commitHistoryFile(t, seedDir, "a.txt", "unfetched old content", "add a")
+	commitHistoryFile(t, seedDir, "a.txt", "a", "update a")
 	runGit(t, seedDir, "push", "origin", "master")
-
-	runGit(t, root, "clone", originDir, mirrorDir)
 
 	s := &Service{
 		Tracer:        tracing.NewNoop(),
 		Config:        &GitConfig{User: "test", Email: "test@example.com"},
 		ConfigRepoURL: originDir,
-		masterPath:    mirrorDir,
 	}
+	closeMirror, err := s.InitMasterRepo(ctx)
+	require.NoError(t, err)
+	defer closeMirror(ctx)
+	assert.False(t, hasLocalGitObject(t, s.MasterPath(), revParse(t, seedDir, "HEAD~1:a.txt")))
 
 	// Build the working tree exactly as the release flow does, via ShallowClone,
 	// rather than cloning and configuring an identity by hand.
-	err := s.ShallowClone(ctx, workDir)
-	require.NoError(t, err)
+	require.NoError(t, s.ShallowClone(ctx, workDir))
+	assert.Equal(t, "true", revParse(t, workDir, "--is-shallow-repository"))
 
-	// An upstream commit lands after the clones were taken, so the first push
-	// is rejected and Commit must rebase to recover.
-	writeFile(t, seedDir, "b.txt", "b")
-	runGit(t, seedDir, "add", ".")
-	runGit(t, seedDir, "commit", "-m", "add b")
+	// The intermediate blob is not needed at the new tip. Recovery must
+	// still work when the mirror has not materialized it.
+	commitHistoryFile(t, seedDir, "b.txt", "transient", "add b")
+	commitHistoryFile(t, seedDir, "b.txt", "b", "update b")
 	runGit(t, seedDir, "push", "origin", "master")
 
 	writeFile(t, workDir, "c.txt", "c")
 
 	err = s.Commit(ctx, workDir, ".", "[env/svc] release c")
-	require.NoError(t, err, "rebase recovery must use the configured identity, not abort with exit 128")
+	require.NoError(t, err, "rebase recovery must use the configured identity and work with a blobless mirror")
+	assert.Equal(t, revParse(t, workDir, "HEAD"), revParse(t, s.MasterPath(), "HEAD"))
 
 	pullLatest(t, seedDir)
 	assert.FileExists(t, filepath.Join(seedDir, "b.txt"))
