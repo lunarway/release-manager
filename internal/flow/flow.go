@@ -15,10 +15,9 @@ import (
 	"time"
 
 	securejoin "github.com/cyphar/filepath-securejoin"
-	git "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/lunarway/release-manager/internal/artifact"
 	"github.com/lunarway/release-manager/internal/copy"
+	"github.com/lunarway/release-manager/internal/git"
 	httpinternal "github.com/lunarway/release-manager/internal/http"
 	"github.com/lunarway/release-manager/internal/intent"
 	"github.com/lunarway/release-manager/internal/log"
@@ -114,12 +113,10 @@ type NotifyReleaseFailedOptions struct {
 
 type GitService interface {
 	SyncMaster(context.Context) error
-	Clone(context.Context, string) (*git.Repository, error)
 	ShallowClone(ctx context.Context, destination string) error
 	MasterPath() string
 	Commit(ctx context.Context, rootPath, changesPath, msg string) error
-	LocateServiceReleaseRollbackSkip(ctx context.Context, r *git.Repository, env, service string, n uint) (plumbing.Hash, error)
-	Checkout(ctx context.Context, rootPath string, hash plumbing.Hash) error
+	ReleaseHistory(ctx context.Context, environment, service string, count int) ([]git.HistoricalRelease, error)
 }
 
 // retry tries the function f until max attempts is reached.
